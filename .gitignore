@@ -1,0 +1,13 @@
+# R session files
+.Rhistory
+.RData
+.Rproj.user/
+
+# Never commit secrets
+.Renviron
+
+# Large source dataset (download separately; see README)
+countypres_2000-2024.csv
+
+# Local precinct-level file (not used by the analysis document)
+ca_pres_2024.csv
