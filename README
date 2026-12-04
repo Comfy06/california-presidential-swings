@@ -1,0 +1,62 @@
+# California Presidential Swings, 2016-2024
+
+A county-level analysis of how California's presidential vote shifted across
+the 2016, 2020, and 2024 elections — built entirely in R Markdown.
+
+## Key findings
+
+1. **The 2020-2024 shift was broad but concentrated inland.** 57 of 58
+counties moved toward Republicans, with the largest swings in the
+Central Valley and Imperial County (-25.8 points). San Bernardino
+flipped outright from D+10.9 to R+2.2.
+2. **It was demobilization, not conversion.** Statewide, Democratic votes
+fell by 1,834,071 (-16.5%) while Republican votes rose by 75,268
+(+1.3%). Los Angeles alone accounts for 611,776 of the lost Democratic
+votes — 33% — but its -20.2% proportional decline is typical of inland
+counties, not exceptional.
+3. **The swing tracks Latino population geography, not income.** County
+swing correlates with Latino share (r = -0.84) and its mirror, White
+non-Hispanic share (r = 0.79), but not with median household income
+(r = 0.13), Asian share (r = 0.00), or Black share (r = -0.27).
+4. **Third-party voting behaves like a change-seeking pressure valve:**
+944k votes (6.7%) in 2016, collapsing to 384k (2.2%) in the 2020
+referendum, recovering to 505k (3.2%) in 2024.
+
+## What's in the analysis
+
+- Exact-match validation of MIT Election Data + Science Lab county returns
+against certified California Secretary of State totals
+- County-level margin swings, 2016 -> 2020 -> 2024
+- Vote composition and vote-change charts, raw and proportional
+- An LA County spotlight (scale vs. proportion)
+- Demographic correlations via ACS 2019-2023 (tidycensus)
+- County maps of margins and swing (tigris/sf)
+
+## Viewing
+
+GitHub can't render HTML in-browser. Download `ca_swing_analysis.html`
+and open it locally, or knit the `.Rmd` yourself (below).
+
+## Reproduce
+
+1. Download the County Presidential Returns 2000-2024 dataset from MIT
+Election Data + Science Lab (electionlab.mit.edu/data, CC0 license)
+and place `countypres_2000-2024.csv` in this folder.
+2. Install R packages:
+`install.packages(c("tidyverse", "tidycensus", "tigris", "sf"))`
+3. Get a free Census API key at api.census.gov/data/key_signup.html, then
+in R: `census_api_key("YOUR_KEY", install = TRUE)` and restart R.
+4. Open `ca_swing_analysis.Rmd` in RStudio and Knit.
+
+## Data sources
+
+- MIT Election Data and Science Lab, 2018, "County Presidential Election
+Returns 2000-2024", https://doi.org/10.7910/DVN/VOQCHQ, Harvard Dataverse,
+V20, UNF:6:xvsJJxrfXMIvzAuDYlfvVw== (CC0 1.0). This is the citation text
+from the dataset page's "Cite Data" button.
+- U.S. Census Bureau, American Community Survey 2019-2023 5-year estimates
+(via tidycensus)
+
+## License
+
+Analysis code: MIT. Data: CC0 / public domain per sources above.

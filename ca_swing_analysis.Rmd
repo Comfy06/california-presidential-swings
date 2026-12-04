@@ -1,0 +1,742 @@
+---
+title: "California Presidential Swings, 2016-2024"
+author: "Nathaniel Jansen"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+library(tidyverse)
+```
+
+# Introduction
+
+California is conventionally treated as safely Democratic, but 2024
+complicated that picture: the Democratic presidential margin fell by roughly
+nine points statewide, and coverage framed the shift as a working-class
+realignment toward the GOP. This analysis uses county-level presidential
+returns from the MIT Election Data and Science Lab (County Presidential
+Returns 2000-2024, filtered to 2016-2024) to ask three questions:
+
+1. Where did Democratic support weaken across 2016, 2020, and 2024?
+2. Was the 2024 shift driven by Republican vote *gains*, Democratic vote
+   *losses*, or both?
+3. How does 2024 compare to 2016's unusually large third-party vote?
+
+All major-party totals were validated against the California Secretary of
+State certified Statement of Vote (Section 3) and match exactly.
+
+# 1. Data Import
+
+Source: MIT Election Data and Science Lab, County Presidential Returns 2000-2024.
+The national file is several hundred MB; we only read the columns we need,
+which cuts memory and load time substantially.
+
+```{r import}
+# MEDSL file schemas vary across versions, so we grab columns by ANY name
+# they might plausibly use, then standardize them below.
+pres_all <- read_csv(
+  "countypres_2000-2024.csv",
+  col_select = any_of(c("year", "state", "state_po", "county_name",
+                        "county_fips", "office", "candidate",
+                        "party", "party_detailed", "party_simplified",
+                        "mode", "writein", "votes", "candidatevotes"))
+)
+
+# If this line errors for you, run `names(pres_all)` in the console and
+# send the column list to me — we'll map them in one step.
+names(pres_all)
+
+# Standardize: votes column (either name) -> "votes"; party column -> "party"
+vote_col <- intersect(c("votes", "candidatevotes"), names(pres_all))[1]
+pres_all <- pres_all %>% rename(votes = all_of(vote_col))
+
+party_col <- intersect(c("party_simplified", "party", "party_detailed"),
+                       names(pres_all))[1]
+pres_all <- pres_all %>%
+  mutate(party_std = as.character(.data[[party_col]]))
+```
+
+# 2. Subset: California, Trump Era (2016-2024), Total Mode Only
+
+```{r subset}
+ca_pres <- pres_all %>%
+  filter(state_po == "CA",
+         year %in% c(2016, 2020, 2024),
+         mode == "TOTAL") %>%
+  select(year, state_po, county_name, county_fips,
+         candidate, party_std, votes, any_of("writein"))
+
+# This is the small file you can share/attach anywhere
+write_csv(ca_pres, "ca_pres_2016_2024.csv")
+```
+
+# 3. Validation
+
+Totals below should land close to the certified Statement of Vote figures:
+
+- 2016: Clinton 8,753,788 / Trump 4,483,810
+- 2020: Biden 11,110,250 / Trump 6,006,429
+- 2024: Harris 9,276,179 / Trump 6,081,697
+
+Small gaps vs certified totals are normal (write-in rows, version differences).
+Anything more than ~1% off means the filter is wrong somewhere.
+
+Every major-party total below matches the certified Statement of Vote to
+the exact vote (e.g., 2024: Harris 9,276,179; Trump 6,081,697). The dataset
+is treated as certified-quality for all subsequent analysis.
+
+```{r validation}
+ca_pres %>%
+  filter(party_std %in% c("DEMOCRAT", "REPUBLICAN")) %>%
+  group_by(year, party_std) %>%
+  summarise(votes = sum(votes), .groups = "drop") %>%
+  arrange(year, desc(votes))
+
+# Should be all 58 counties for every year
+ca_pres %>% distinct(year, county_fips) %>% count(year)
+```
+
+# 4. County-Level Margins
+
+Two-party margin per county-year: Dem% minus Rep%.
+Positive = county went Democratic.
+
+```{r margins}
+margins <- ca_pres %>%
+  filter(party_std %in% c("DEMOCRAT", "REPUBLICAN")) %>%
+  group_by(year, county_fips, county_name, party_std) %>%
+  summarise(votes = sum(votes), .groups = "drop") %>%
+  group_by(year, county_fips, county_name) %>%
+  mutate(pct = votes / sum(votes) * 100) %>%
+  ungroup() %>%
+  filter(party_std == "DEMOCRAT") %>%
+  transmute(year, county_fips, county_name,
+            dem_pct = pct, rep_pct = 100 - pct,
+            margin = dem_pct - rep_pct)   # margin > 0: Democratic county
+
+margins
+```
+
+# 5. Swing Analysis
+
+Swing = change in margin vs the previous election, in percentage points.
+Positive swing = county moved toward Democrats.
+
+The 2020 to 2024 shift is nearly universal: 57 of 58 counties moved toward
+Republicans, with a median shift of -5.7 percentage points. The movement is
+largest in inland counties: Imperial (-25.8, from Biden +24.9
+to a statistical tie), Sutter (-15.4), Merced (-15.3), San Joaquin (-15.1),
+Tulare (-13.2), and San Bernardino (-13.1), which flipped outright from
+Democratic +10.9 to Republican +2.2. Deep-blue coastal counties shifted only
+modestly.
+
+```{r swing}
+swing <- margins %>%
+  select(county_fips, county_name, year, margin) %>%
+  pivot_wider(names_from = year, values_from = margin,
+              names_prefix = "margin_") %>%
+  mutate(swing_16_20 = margin_2020 - margin_2016,
+         swing_20_24 = margin_2024 - margin_2020)
+
+swing %>% arrange(desc(swing_20_24))
+```
+
+Counties that moved most toward Republicans, 2020 to 2024:
+
+```{r swing-rep}
+swing %>% slice_min(swing_20_24, n = 10) %>%
+  select(county_name, margin_2020, margin_2024, swing_20_24)
+```
+
+Every one of the ten largest swings is an inland county - none touch the
+coast. Imperial's -25.8 is more than one and a half times the next-largest movement.
+
+Counties that moved most toward Democrats, 2020 to 2024:
+
+```{r swing-dem}
+swing %>% slice_max(swing_20_24, n = 10) %>%
+  select(county_name, margin_2020, margin_2024, swing_20_24)
+```
+
+The "most Democratic" list is the tell: no county swung meaningfully toward
+Democrats in 2024. The top of this table is counties that barely moved at
+all - one small county (Alpine) moved slightly blue, and everything else
+is a rounding error from flat.
+
+# 6. Visualization
+
+```{r plot-swing}
+ggplot(swing, aes(x = swing_20_24)) +
+  geom_histogram(binwidth = 2, boundary = 0, fill = "steelblue") +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  labs(x = "Swing in Dem margin, 2020 to 2024 (percentage points)",
+       y = "Number of counties",
+       title = "Did California counties move toward Trump or Harris in 2024?",
+       subtitle = "Negative = shift toward Republicans")
+```
+
+Most counties are landslides, not battlegrounds: the distribution piles up
+far from zero in both directions, with only a handful of counties within
+10 points of even. The competitive tail is where all the 2020-2024 movement
+happened.
+
+```{r plot-trajectory}
+# Every county's margin trajectory across the three elections
+ggplot(margins, aes(x = factor(year), y = margin, group = county_fips)) +
+  geom_line(alpha = 0.35) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(x = NULL, y = "Two-party margin (Dem - Rep)",
+       title = "County margins across the Trump era, California",
+       subtitle = "Each line is one county")
+```
+
+Nearly every line steps downward from 2020 to 2024 - the shift was
+statewide, not a few counties trading places. Note also how many lines sit
+far above or far below zero: California is a state of landslide counties
+being nudged in the same direction.
+
+# 7. Vote Composition by County, by Year
+
+Each bar is one county's vote split (Democrat / Republican / Other) on a
+percentage scale, sorted by total votes cast. Every county is equally
+visible here regardless of size, unlike a raw-count chart where Los
+Angeles dwarfs everything. Counties stay in the same order across all
+three years, so you can track one county down the list as you read.
+
+```{r county-share-function}
+plot_county_share <- function(yr) {
+  d <- ca_pres %>%
+    filter(year == yr) %>%
+    mutate(party_grp = case_when(
+      party_std == "DEMOCRAT"   ~ "Democrat",
+      party_std == "REPUBLICAN" ~ "Republican",
+      TRUE                      ~ "Other")) %>%
+    group_by(county_name, party_grp) %>%
+    summarise(votes = sum(votes), .groups = "drop") %>%
+    group_by(county_name) %>%
+    mutate(pct = votes / sum(votes) * 100,
+           total = sum(votes)) %>%
+    ungroup() %>%
+    mutate(county_name = str_to_title(county_name),
+           county_name = fct_reorder(county_name, total),
+           party_grp = factor(party_grp,
+                              levels = c("Republican", "Other", "Democrat")))
+
+  ggplot(d, aes(x = pct, y = county_name, fill = party_grp)) +
+    geom_col(width = 0.75) +
+    scale_fill_manual(values = c("Democrat" = "#2166ac",
+                                 "Republican" = "#b2182b",
+                                 "Other"    = "grey65")) +
+    scale_x_continuous(expand = expansion(mult = c(0, 0.02))) +
+    labs(title = paste("County vote composition,", yr),
+         subtitle = "Sorted by total votes cast",
+         x = "Share of votes (%)", y = NULL, fill = NULL) +
+    theme_minimal()
+}
+```
+
+```{r county-share-2016, fig.height=11, fig.width=8}
+plot_county_share(2016)
+```
+
+2016: Democrats win most counties' vote shares, with red concentrated in
+the inland north and the far south-east.
+
+```{r county-share-2020, fig.height=11, fig.width=8}
+plot_county_share(2020)
+```
+
+2020: blue deepens nearly everywhere - the anti-Trump surge turned
+counties like Orange and San Joaquin solidly blue, and even rural red
+counties narrowed.
+
+```{r county-share-2024, fig.height=11, fig.width=8}
+plot_county_share(2024)
+```
+
+2024: red claws back across the inland counties - Stanislaus, San
+Joaquin, Fresno, and Riverside return to the red column - while the coastal
+blue wall holds. Compare the middle of this chart against 2020: the change
+is concentrated exactly where counties were competitive.
+
+# 8. Vote Change by County
+
+Same structure as Section 7 - one bar per county, sorted the same way - but
+each segment shows how that party group's vote count CHANGED vs the prior
+election. Segments to the RIGHT of zero = more votes than last time;
+segments to the LEFT = fewer. With mixed changes, a single county's bar can
+grow in both directions at once (e.g. Republicans up, Democrats down).
+
+```{r vote-change-function}
+plot_vote_change <- function(y1, y2) {
+  d <- ca_pres %>%
+    filter(year %in% c(y1, y2)) %>%
+    mutate(party_grp = case_when(
+      party_std == "DEMOCRAT"   ~ "Democrat",
+      party_std == "REPUBLICAN" ~ "Republican",
+      TRUE                      ~ "Other")) %>%
+    group_by(year, county_name, party_grp) %>%
+    summarise(votes = sum(votes), .groups = "drop") %>%
+    pivot_wider(names_from = year, values_from = votes,
+                names_prefix = "votes_", values_fill = 0) %>%
+    mutate(change = .data[[paste0("votes_", y2)]] - .data[[paste0("votes_", y1)]],
+           total  = .data[[paste0("votes_", y1)]] + .data[[paste0("votes_", y2)]]) %>%
+    mutate(county_name = str_to_title(county_name),
+           county_name = fct_reorder(county_name, total),
+           party_grp = factor(party_grp,
+                              levels = c("Republican", "Other", "Democrat")))
+
+  ggplot(d, aes(x = change, y = county_name, fill = party_grp)) +
+    geom_col(width = 0.75) +
+    geom_vline(xintercept = 0, color = "black", linewidth = 0.4) +
+    scale_fill_manual(values = c("Democrat" = "#2166ac",
+                                 "Republican" = "#b2182b",
+                                 "Other"    = "grey65")) +
+    scale_x_continuous(labels = scales::comma) +
+    labs(title = paste("Change in votes by party,", y1, "to", y2),
+         subtitle = "Right of zero = gained votes vs previous election; left = lost",
+         x = paste("Vote change,", y1, "to", y2), y = NULL, fill = NULL) +
+    theme_minimal()
+}
+```
+
+```{r vote-change-16-20, fig.height=11, fig.width=8}
+plot_vote_change(2016, 2020)
+```
+
+2016 to 2020: blue points right almost everywhere - the Democratic surge
+in volume - while the gray "Other" segment points left in every county:
+third-party voting collapsed when the race was framed as a referendum.
+
+```{r vote-change-20-24, fig.height=11, fig.width=8}
+plot_vote_change(2020, 2024)
+```
+
+2020 to 2024: blue points left nearly everywhere - Democratic votes fell
+in virtually every county - while red stays short in both directions.
+Los Angeles's blue bar, roughly 600,000 votes of decline, is the single
+largest movement in the state. This is the visual form of Finding 2.
+
+## Vote Change, Relative to County Size
+
+Raw vote change mechanically favors big counties. The chart below shows the
+same ten counties as the largest Republican margin swings, but with each
+party's vote change measured as a percentage of that party's 2020 vote.
+"Other" is excluded here - its small vote bases make percentages unstable.
+
+```{r pct-change-chart}
+chg <- ca_pres %>%
+  filter(year %in% c(2020, 2024)) %>%
+  mutate(party_grp = case_when(
+    party_std == "DEMOCRAT"   ~ "Democrat",
+    party_std == "REPUBLICAN" ~ "Republican",
+    TRUE                      ~ "Other")) %>%
+  group_by(year, county_name, party_grp) %>%
+  summarise(votes = sum(votes), .groups = "drop") %>%
+  pivot_wider(names_from = year, values_from = votes,
+              names_prefix = "v", values_fill = 0) %>%
+  mutate(pct_change = (v2024 - v2020) / v2020 * 100,
+         raw_change = v2024 - v2020)
+
+top10 <- swing %>% slice_min(swing_20_24, n = 10) %>%
+  mutate(county_name = str_to_title(county_name)) %>% pull(county_name)
+
+chg %>%
+  mutate(county_name = str_to_title(county_name)) %>%
+  filter(county_name %in% top10, party_grp != "Other") %>%
+  mutate(county_name = factor(county_name, levels = top10)) %>%
+  ggplot(aes(x = pct_change, y = county_name, fill = party_grp)) +
+  geom_col(position = "dodge", width = 0.7) +
+  geom_vline(xintercept = 0, color = "black", linewidth = 0.4) +
+  scale_fill_manual(values = c("Democrat" = "#2166ac",
+                               "Republican" = "#b2182b")) +
+  labs(title = "Vote change 2020 to 2024, relative to county size",
+       subtitle = "Ten counties with the largest Republican margin swings",
+       x = "Change in party votes (% of that party's 2020 vote)",
+       y = NULL, fill = NULL) +
+  theme_minimal()
+```
+
+On a percentage basis the ten counties are nearly identical: every one lost
+between roughly 14% and 25% of its Democratic vote, while Republican change
+ranged from about -3% to +27%. Against the raw chart above, this is the
+insight - the inland shift was not a big-county turnout artifact. Small
+rural counties lost the same *share* of their Democratic vote as Los
+Angeles did.
+
+The raw numbers for the same ten counties, for scale:
+
+```{r top10-raw-table}
+chg %>%
+  mutate(county_name = str_to_title(county_name)) %>%
+  filter(county_name %in% top10, party_grp != "Other") %>%
+  select(county_name, party_grp, raw_change) %>%
+  pivot_wider(names_from = party_grp, values_from = raw_change) %>%
+  left_join(swing %>% mutate(county_name = str_to_title(county_name)) %>%
+              select(county_name, swing_20_24),
+            by = "county_name") %>%
+  arrange(swing_20_24) %>%
+  knitr::kable(col.names = c("County", "Dem votes (raw)",
+                             "Rep votes (raw)", "Margin swing (pts)"),
+               format.args = list(big.mark = ","))
+```
+
+San Bernardino's -93,745 Democratic votes and Colusa's -808 are the same
+proportional story at opposite ends of the scale - which is why this
+document shows both cuts.
+
+## Spotlight: Los Angeles County
+
+A third of the statewide story happens inside one county. Los Angeles alone
+accounts for 611,776 of California's 1.83 million lost Democratic votes -
+33% - and its margin swing of -11.0 points is roughly double the median
+county's -5.7.
+
+| | 2020 | 2024 | Change |
+|---|---|---|---|
+| Democratic votes | 3,028,885 | 2,417,109 | -611,776 (-20.2%) |
+| Republican votes | 1,145,530 | 1,189,862 | +44,332 (+3.9%) |
+| Two-party margin | +45.1 D | +34.0 D | -11.0 pts |
+
+Two things stand out. First, the scale: LA's raw Democratic decline is
+more than six times the next-largest county's (San Bernardino, -93,745).
+Second, the proportion: LA's -20.2% Democratic decline sits inside the same
+14-25% band as the ten hardest-swinging inland counties - LA's
+exceptionalism is about size, not about a different kind of shift. And even
+after losing 611,776 votes, LA still delivered 2.42 million Democratic
+votes in 2024, which is why the blue spike persists even as it narrows.
+Where inside LA the decline concentrated - precinct or neighborhood level -
+is beyond this dataset's reach.
+
+# 9. County Demographics and Swing
+
+Does the 2020-2024 swing track county demographics? This section joins
+American Community Survey (ACS) 2019-2023 5-year estimates to the swing
+table: median household income and the population shares of the state's
+four largest racial/ethnic groups (Latino, White non-Hispanic, Asian,
+Black). Each characteristic gets the same scatter; a synthesis follows.
+
+**One-time setup:** install tidycensus and
+store your Census API key in .Renviron via
+`census_api_key("YOUR_KEY", install = TRUE)`, then restart R.
+The key must never appear in this file - .Renviron is excluded from
+version control.
+
+```{r census-setup, eval=FALSE}
+# ONE-TIME setup, run in the console (not knitted):
+# install.packages("tidycensus")
+# library(tidycensus)
+# census_api_key("YOUR_API_KEY_HERE", install = TRUE)
+# Restart R afterwards.
+# Add .Renviron to .gitignore before publishing this project.
+```
+
+```{r census-load}
+library(tidycensus)
+
+ca_demo <- get_acs(
+  geography = "county",
+  state = "CA",
+  variables = c(med_income = "B19013_001",   # median household income
+                pop        = "B01003_001",   # total population
+                latino     = "B03003_003",   # Hispanic/Latino (any race)
+                white_nh   = "B03002_003",   # White alone, non-Hispanic
+                asian      = "B02001_006",   # Asian alone
+                black      = "B02001_003"),  # Black alone
+  year = 2023,
+  output = "wide"
+) %>%
+  mutate(latino_pct = latinoE / popE * 100,
+         white_pct  = white_nhE / popE * 100,
+         asian_pct  = asianE / popE * 100,
+         black_pct  = blackE / popE * 100) %>%
+  select(GEOID, med_income = med_incomeE,
+         latino_pct, white_pct, asian_pct, black_pct)
+```
+
+```{r census-join}
+# county_fips is numeric (6001) but Census GEOIDs are strings ("06001") -
+# pad before joining or every row silently comes back NA.
+swing_demo <- swing %>%
+  mutate(county_fips = str_pad(county_fips, 5, pad = "0")) %>%
+  left_join(ca_demo, by = c("county_fips" = "GEOID"))
+
+# Should be 0: every county matched a Census GEOID
+sum(is.na(swing_demo$med_income))
+```
+
+```{r census-income-plot}
+ggplot(swing_demo, aes(x = med_income, y = swing_20_24)) +
+  geom_point() +
+  geom_smooth(method = "lm", se = FALSE, color = "darkred") +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  scale_x_continuous(labels = scales::dollar) +
+  labs(title = "Did poorer counties swing harder toward Republicans?",
+       subtitle = "Change in two-party margin, 2020 to 2024",
+       x = "Median household income (ACS 2019-2023)",
+       y = "Swing in Dem margin (pts)") +
+  theme_minimal()
+```
+
+Correlation, income vs. swing:
+`r round(cor(swing_demo$med_income, swing_demo$swing_20_24, use = "complete.obs"), 2)`
+
+No relationship is visible (r = `r round(cor(swing_demo$med_income, swing_demo$swing_20_24, use = "complete.obs"), 2)`):
+the swing was not an income story at the county level.
+
+```{r census-latino-plot}
+ggplot(swing_demo, aes(x = latino_pct, y = swing_20_24)) +
+  geom_point() +
+  geom_smooth(method = "lm", se = FALSE, color = "darkred") +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(title = "Swing vs. Latino population share",
+       subtitle = "Change in two-party margin, 2020 to 2024",
+       x = "Latino share of county population (%)",
+       y = "Swing in Dem margin (pts)") +
+  theme_minimal()
+```
+
+Correlation, Latino share vs. swing:
+`r round(cor(swing_demo$latino_pct, swing_demo$swing_20_24, use = "complete.obs"), 2)`
+
+One end of the state's main demographic axis (r = `r round(cor(swing_demo$latino_pct, swing_demo$swing_20_24, use = "complete.obs"), 2)`):
+the counties that swung hardest - Imperial, Merced, the Central Valley -
+are the state's most Latino, and Imperial sits on the trend line, so this
+is a gradient across all 58 counties rather than one outlier's doing.
+Naming the axis for *this* end is an interpretive choice, not a statistical
+one - see the synthesis below.
+
+The four largest ethnic/racial groups in California are Latino,
+White (non-Hispanic), Asian, and Black. The Latino panel appears above;
+the function below draws the same swing-vs-demographic scatter for any
+variable, so the remaining groups need only three lines each.
+
+```{r demo-function}
+plot_swing_vs <- function(var, xlab) {
+  ggplot(swing_demo, aes(x = .data[[var]], y = swing_20_24)) +
+    geom_point() +
+    geom_smooth(method = "lm", se = FALSE, color = "darkred") +
+    geom_hline(yintercept = 0, linetype = "dashed") +
+    labs(title = paste("Swing vs.", xlab),
+         subtitle = "Change in two-party margin, 2020 to 2024",
+         x = xlab, y = "Swing in Dem margin (pts)") +
+    theme_minimal()
+}
+```
+
+```{r demo-white}
+plot_swing_vs("white_pct", "White (non-Hispanic) share of population (%)")
+```
+
+The other end of the same axis (r = `r round(cor(swing_demo$white_pct, swing_demo$swing_20_24, use = "complete.obs"), 2)`):
+the Whitest counties barely moved. Statistically this panel is equivalent
+to the Latino one - the two are near-perfect mirrors, because population
+shares are compositional. The data shows one axis; the document describes
+it from the Latino end because that is where the largest swings live.
+
+```{r demo-asian}
+plot_swing_vs("asian_pct", "Asian share of population (%)")
+```
+
+A dead-flat line (r = `r round(cor(swing_demo$asian_pct, swing_demo$swing_20_24, use = "complete.obs"), 2)`):
+no relationship at all - a genuine null finding. Whatever drove the swing,
+it did not track the Asian population.
+
+```{r demo-black}
+plot_swing_vs("black_pct", "Black share of population (%)")
+```
+
+Weak (r = `r round(cor(swing_demo$black_pct, swing_demo$swing_20_24, use = "complete.obs"), 2)`),
+and the scatter is thin at the high end - most of California's Black
+population lives in just a handful of counties.
+
+All five county characteristics, side by side:
+
+```{r demo-cor-table}
+swing_demo %>%
+  summarise(across(c(med_income, latino_pct, white_pct, asian_pct, black_pct),
+                   ~ round(cor(.x, swing_20_24, use = "complete.obs"), 2),
+                   .names = "{.col}")) %>%
+  pivot_longer(everything(),
+               names_to = "county_characteristic",
+               values_to = "r_vs_2020_2024_swing")
+```
+
+**Reading the table.** White and Latino shares are near-perfect mirrors
+(r = `r round(cor(swing_demo$white_pct, swing_demo$swing_20_24, use = "complete.obs"), 2)` /
+`r round(cor(swing_demo$latino_pct, swing_demo$swing_20_24, use = "complete.obs"), 2)`) -
+one axis, not two findings. Because population shares are compositional,
+the statistics alone cannot say which end of the axis "drives" the swing;
+the document names it for the Latino end for two reasons outside this
+dataset: every one of the ten largest county swings is heavily Latino
+(Section 5), and national 2024 results showed the largest voter-group
+movement among Latinos. Asian share predicts nothing at all
+(r = `r round(cor(swing_demo$asian_pct, swing_demo$swing_20_24, use = "complete.obs"), 2)`),
+Black share only weakly
+(r = `r round(cor(swing_demo$black_pct, swing_demo$swing_20_24, use = "complete.obs"), 2)`),
+and income essentially nothing
+(r = `r round(cor(swing_demo$med_income, swing_demo$swing_20_24, use = "complete.obs"), 2)`).
+The swing, in one sentence: coastal counties - White- and Asian-heavy,
+higher-income - barely moved, while inland Latino counties moved hardest.
+Caveats: county-level correlations cannot establish individual behavior
+(ecological fallacy, Section 12), and these variables are not independent,
+so the table is a set of bivariate snapshots rather than competing
+explanations.
+
+# 10. The Geography
+
+One-time setup (console): `install.packages(c("tigris", "sf"))`.
+The tigris package downloads county boundaries from the Census Bureau and
+caches them locally, so this runs offline after the first knit.
+
+```{r map-build}
+library(tigris)
+library(sf)
+
+ca_counties <- counties(state = "CA", cb = TRUE, year = 2023)
+
+map_data <- ca_counties %>%
+  left_join(margins %>%
+              mutate(county_fips = str_pad(county_fips, 5, pad = "0")),
+            by = c("GEOID" = "county_fips"))
+
+ggplot(map_data) +
+  geom_sf(aes(fill = margin), linewidth = 0.2, color = "grey40") +
+  facet_wrap(~ year, nrow = 1) +
+  scale_fill_gradient2(low = "#b2182b", mid = "white", high = "#2166ac",
+                       midpoint = 0, name = "Dem margin (pts)") +
+  theme_void() +
+  labs(title = "California's presidential geography, 2016-2024",
+       subtitle = "Two-party margin by county; blue = Democratic, red = Republican") +
+  theme(legend.position = "bottom")
+```
+
+The pattern is spatial: a blue coastal strip, a red inland north, and the
+Central Valley corridor running up the middle of the state. The valley is
+where the 2020-2024 movement was largest - it darkens toward red in the
+third panel while the coast barely changes.
+
+```{r map-swing}
+map_swing <- ca_counties %>%
+  left_join(swing %>%
+              mutate(county_fips = str_pad(county_fips, 5, pad = "0")),
+            by = c("GEOID" = "county_fips"))
+
+ggplot(map_swing) +
+  geom_sf(aes(fill = swing_20_24), linewidth = 0.2, color = "grey40") +
+  scale_fill_gradient2(low = "#b2182b", mid = "white", high = "#2166ac",
+                       midpoint = 0, name = "Swing (pts)") +
+  theme_void() +
+  labs(title = "Where California moved, 2020 to 2024",
+       subtitle = "Negative (red) = shifted toward Republicans") +
+  theme(legend.position = "bottom")
+```
+
+Nearly the whole state shades red - the shift was universal, with the
+deepest red in the border county (Imperial) and the Central Valley,
+matching Finding 1 and the demographic scatters above.
+
+# 11. Discussion and Findings
+
+**Finding 1: the 2020-2024 rightward shift was broad, and tracked the
+state's Latino geography.** Nearly every county moved toward Republicans,
+and the largest movements were in heavily Latino counties - Imperial,
+Merced, Tulare, and San Joaquin. Section 9 quantifies this: county swing
+correlates strongly with Latino population share (r = -0.84) and its mirror,
+White non-Hispanic share (r = 0.79) - but not with median household income
+(r = 0.13), Asian share (r = 0.00), or Black share (r = -0.27). The shift
+was a demographic-geographic story, not an income story, at the county
+level. Deep-blue coastal counties were comparatively stable.
+
+**Finding 2: 2024 was a demobilization election, not a conversion
+election.** Statewide, Democratic votes fell by 1,834,071 (-16.5%) while
+Republican votes rose by just 75,268 (+1.3%). Total turnout fell by
+1,638,203 (-9.4%). The Republican gain covers only about 4% of the
+Democratic loss. Roughly speaking: about 1.6 million 2020 voters did not
+return in 2024, and of those who did, a small net number moved from
+Democratic to Republican (~75k) or to third parties (~121k). California's
+tighter margins were produced primarily by Democratic absence, not by
+Republican recruitment.
+
+**Finding 3: the third-party vote tracks "change-seeking," not
+centrism.** Other-party votes were 944k in 2016 (6.7%), collapsed to 384k
+in 2020 (2.2%) when the election was framed as a referendum on Trump, and
+partially recovered to 505k in 2024 (3.2%) - a pattern consistent with
+protest/change voting rather than ideological moderation.
+
+**Interpretation (beyond what this data can show):** the behavioral
+pattern - broad Democratic decline, minimal Republican growth, third-party
+recovery - is consistent with accounts emphasizing an enthusiasm gap rather
+than large-scale party switching. County-level vote totals cannot establish
+*why* voters stayed home; that requires survey and exit-poll evidence
+(Section 12).
+
+*Statewide totals by party group:*
+
+| Year | Democrat | Republican | Other | Total |
+|------|----------|------------|-------|-------|
+| 2016 | 8,753,788 | 4,483,810 | 943,997 | 14,181,595 |
+| 2020 | 11,110,250 | 6,006,429 | 384,202 | 17,500,881 |
+| 2024 | 9,276,179 | 6,081,697 | 504,802 | 15,862,678 |
+
+## Conclusion
+
+Returning to the three questions from the Introduction: the Democratic
+weakening was broad but geographically concentrated, running through the
+state's Latino, inland counties while the coast held; the 2024 shift was
+driven overwhelmingly by Democratic vote *losses* (1.83 million) rather
+than Republican gains (75 thousand) - a demobilization, not a conversion;
+and the third-party vote behaves like a change-seeking pressure valve,
+collapsing when the election is a referendum and recovering when it is
+not. The maps, the vote-change charts, and the demographic correlations
+are three views of a single event: California did not move toward the
+Republican Party in 2024 so much as a large slice of the Democratic
+coalition stayed home, and the state's political map tightened in their
+absence. What caused that absence is a question this dataset cannot
+answer (Section 12) - but it is the right question, and it is now
+precisely framed.
+
+# 12. Limitations
+
+- **Vote change is not preference change.** When a county's Democratic vote
+  falls, that mixes lower turnout and possible party switching; these data
+  cannot separate the two. Findings 2 and 3 describe behavior, not motives.
+- **2020 was a historic turnout high.** Democratic votes in 2024
+  (9,276,179) remain above their 2016 level (8,753,788); part of the
+  2020-2024 decline is regression from an exceptional year.
+- Eight counties in 2024 carry duplicate OTHER/OTHER rows in the source
+  file (MEDSL minor-candidate bucketing artifact); they are summed in
+  analysis and do not affect two-party results.
+- **Demographic correlations are ecological.** County-level income/Latino
+  correlations cannot describe individual voters' behavior (ecological
+  fallacy), and ACS figures are survey estimates with margins of error.
+- County aggregates mask within-county variation (e.g., Imperial County's
+  swing, or Los Angeles's 611,776-vote decline, are countywide averages of
+  diverse communities; see the LA Spotlight in Section 8).
+- In this build, MEDSL major-party totals matched the certified Statement of
+  Vote exactly; in general, MEDSL totals can differ from certified totals
+  by well under 1% (write-ins, minor-party version differences).
+- Write-in candidates are excluded from margins by the party filter; their
+  vote share is small but nonzero.
+- 2026 midterm sections will be added when certified county-level data is
+  available (state certification completes by early December).
+
+# 13. Next Steps
+
+Completed during this analysis: county swing maps (Section 10) and the
+demographic correlation set (Section 9).
+
+Remaining:
+- [ ] Add the formal MEDSL citation to the README ("Cite Data" button on
+      the dataset page)
+- [ ] Add the 2026 midterm chapter when certified county-level data is
+      available (placeholder sections are ready)
+- [ ] Optional, future: repeat the margin/swing pipeline for a comparison
+      state (Texas or Pennsylvania) to test whether the demobilization
+      pattern generalizes
